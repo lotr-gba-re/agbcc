@@ -1005,6 +1005,29 @@ no_equiv (reg, store)
 /* Allocate hard regs to the pseudo regs used only within block number B.
    Only the pseudos that die but once can be handled.  */
 
+extern char *dump_base_name;
+
+/* Trace stream for AGBCC_TRACE_ALLOC diagnostics (decomp byte-matching):
+   one file per invocation, named like the -da dumps.  */
+static FILE *
+alloc_trace_file ()
+{
+  static FILE *f = (FILE *) -1;
+  if (f == (FILE *) -1)
+    {
+      f = 0;
+      if (getenv ("AGBCC_TRACE_ALLOC"))
+	{
+	  char *name = (char *) xmalloc (strlen (dump_base_name) + 20);
+	  strcpy (name, dump_base_name);
+	  strcat (name, ".trace-lalloc");
+	  f = fopen (name, "w");
+	  free (name);
+	}
+    }
+  return f;
+}
+
 static void
 block_alloc (b)
      int b;
@@ -1413,8 +1436,8 @@ block_alloc (b)
       {
 	for (i = qty_first_reg[q]; i >= 0; i = reg_next_in_qty[i])
 	  {
-	    if (getenv ("AGBCC_TRACE_ALLOC"))
-	      fprintf (stderr,
+	    if (alloc_trace_file ())
+	      fprintf (alloc_trace_file (),
 		       "[lalloc] pseudo %d -> r%d  (qty %d, births %d, deaths %d, n_calls_crossed %d)\n",
 		       i, qty_phys_reg[q] + reg_offset[i], q,
 		       (int) qty_birth[q], (int) qty_death[q],

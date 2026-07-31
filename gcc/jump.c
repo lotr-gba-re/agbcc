@@ -136,6 +136,32 @@ static int calculate_can_reach_end	(rtx, int, int);
 static int duplicate_loop_exit_test	(rtx);
 static void find_cross_jump		(rtx, rtx, int, rtx *, rtx *);
 static void do_cross_jump		(rtx, rtx, rtx);
+
+/* Why the last find_cross_jump call refused a merge; printed at the call
+   sites when AGBCC_TRACE_XJUMP is set.  Diagnostic only, no codegen effect.  */
+static const char *cross_jump_fail_reason;
+
+extern char *dump_base_name;
+
+/* Trace stream, one file per invocation, named like the -da dumps.  */
+static FILE *
+xj_trace_file ()
+{
+  static FILE *f = (FILE *) -1;
+  if (f == (FILE *) -1)
+    {
+      f = 0;
+      if (getenv ("AGBCC_TRACE_XJUMP"))
+	{
+	  char *name = (char *) xmalloc (strlen (dump_base_name) + 20);
+	  strcpy (name, dump_base_name);
+	  strcat (name, ".trace-xjump");
+	  f = fopen (name, "w");
+	  free (name);
+	}
+    }
+  return f;
+}
 static int jump_back_p			(rtx, rtx);
 static int tension_vector_labels	(rtx, int);
 static void mark_jump_label		(rtx, rtx, int);
@@ -1933,6 +1959,19 @@ jump_optimize (f, cross_jump, noop_moves, after_regscan)
 		    find_cross_jump (insn, x, 2,
 				     &newjpos, &newlpos);
 
+		  if (newjpos == 0 && xj_trace_file ())
+		    {
+		      if (x == 0)
+			fprintf (xj_trace_file (),
+				 "[xjump] insn %d: no merge: no opposing jump-back before target\n",
+				 INSN_UID (insn));
+		      else
+			fprintf (xj_trace_file (),
+				 "[xjump] insn %d vs insn %d: no merge: %s\n",
+				 INSN_UID (insn), INSN_UID (x),
+				 cross_jump_fail_reason);
+		    }
+
 		  if (newjpos != 0)
 		    {
 		      do_cross_jump (insn, newjpos, newlpos);
@@ -1970,6 +2009,12 @@ jump_optimize (f, cross_jump, noop_moves, after_regscan)
 		  find_cross_jump (insn, JUMP_LABEL (insn), 1,
 				   &newjpos, &newlpos);
 
+		  if (newjpos == 0 && xj_trace_file ())
+		    fprintf (xj_trace_file (),
+			     "[xjump] insn %d vs label %d: no merge: %s\n",
+			     INSN_UID (insn), INSN_UID (JUMP_LABEL (insn)),
+			     cross_jump_fail_reason);
+
 		  /* If cannot cross jump to code before the label,
 		     see if we can cross jump to another jump to
 		     the same label.  */
@@ -1982,8 +2027,15 @@ jump_optimize (f, cross_jump, noop_moves, after_regscan)
 			  && JUMP_LABEL (target) == JUMP_LABEL (insn)
 			  /* Ignore TARGET if it's deleted.  */
 			  && ! INSN_DELETED_P (target))
-			find_cross_jump (insn, target, 2,
-					 &newjpos, &newlpos);
+			{
+			  find_cross_jump (insn, target, 2,
+					   &newjpos, &newlpos);
+			  if (newjpos == 0 && xj_trace_file ())
+			    fprintf (xj_trace_file (),
+				     "[xjump] insn %d vs insn %d: no merge: %s\n",
+				     INSN_UID (insn), INSN_UID (target),
+				     cross_jump_fail_reason);
+			}
 
 		  if (newjpos != 0)
 		    {
@@ -2013,8 +2065,15 @@ jump_optimize (f, cross_jump, noop_moves, after_regscan)
 		    if (target != insn
 			&& ! INSN_DELETED_P (target)
 			&& GET_CODE (PATTERN (target)) == RETURN)
-		      find_cross_jump (insn, target, 2,
-				       &newjpos, &newlpos);
+		      {
+			find_cross_jump (insn, target, 2,
+					 &newjpos, &newlpos);
+			if (newjpos == 0 && xj_trace_file ())
+			  fprintf (xj_trace_file (),
+				   "[xjump] insn %d vs return %d: no merge: %s\n",
+				   INSN_UID (insn), INSN_UID (target),
+				   cross_jump_fail_reason);
+		      }
 
 		  if (newjpos != 0)
 		    {
@@ -2698,6 +2757,7 @@ find_cross_jump (e1, e2, minimum, f1, f2)
 
   *f1 = 0;
   *f2 = 0;
+  cross_jump_fail_reason = "no insns to match";
 
   while (1)
     {
@@ -2708,24 +2768,35 @@ find_cross_jump (e1, e2, minimum, f1, f2)
 	i2 = PREV_INSN (i2);
 
       if (i1 == 0)
-	break;
+	{
+	  cross_jump_fail_reason = "reached start of function";
+	  break;
+	}
 
       /* Don't allow the range of insns preceding E1 or E2
 	 to include the other (E2 or E1).  */
       if (i2 == e1 || i1 == e2)
-	break;
+	{
+	  cross_jump_fail_reason = "ranges overlap";
+	  break;
+	}
 
       /* If we will get to this code by jumping, those jumps will be
 	 tensioned to go directly to the new label (before I2),
 	 so this cross-jumping won't cost extra.  So reduce the minimum.  */
       if (GET_CODE (i1) == CODE_LABEL)
 	{
+	  cross_jump_fail_reason = "label inside tail";
 	  --minimum;
 	  break;
 	}
 
       if (i2 == 0 || GET_CODE (i1) != GET_CODE (i2))
-	break;
+	{
+	  cross_jump_fail_reason
+	    = i2 == 0 ? "reached start of target" : "insn kind mismatch";
+	  break;
+	}
 
       /* Avoid moving insns across EH regions if either of the insns
 	 can throw.  */
@@ -2750,7 +2821,10 @@ find_cross_jump (e1, e2, minimum, f1, f2)
       if (GET_CODE (i1) == CALL_INSN
 	  && ! rtx_equal_p (CALL_INSN_FUNCTION_USAGE (i1),
 			    CALL_INSN_FUNCTION_USAGE (i2)))
-	lose = 1;
+	{
+	  lose = 1;
+	  cross_jump_fail_reason = "call FUNCTION_USAGE differs";
+	}
 
 
       /* Don't allow old-style asm or volatile extended asms to be accepted
@@ -2763,7 +2837,10 @@ find_cross_jump (e1, e2, minimum, f1, f2)
       if (GET_CODE (p1) == ASM_INPUT || GET_CODE (p2) == ASM_INPUT
 	  || (GET_CODE (p1) == ASM_OPERANDS && MEM_VOLATILE_P (p1))
 	  || (GET_CODE (p2) == ASM_OPERANDS && MEM_VOLATILE_P (p2)))
-	lose = 1;
+	{
+	  lose = 1;
+	  cross_jump_fail_reason = "asm/volatile in tail";
+	}
 
       if (lose || GET_CODE (p1) != GET_CODE (p2)
 	  || ! rtx_renumbered_equal_p (p1, p2))
@@ -2796,6 +2873,9 @@ find_cross_jump (e1, e2, minimum, f1, f2)
 		    goto win;
 		}
 	    }
+
+	  if (! lose)
+	    cross_jump_fail_reason = "insns differ (no REG_EQUAL rescue)";
 
 	  /* Insns fail to match; cross jumping is limited to the following
 	     insns.  */
@@ -2830,6 +2910,8 @@ find_cross_jump (e1, e2, minimum, f1, f2)
 
   if (minimum <= 0 && last1 != 0 && last1 != e1)
     *f1 = last1, *f2 = last2;
+  else if (last1 != 0 && minimum > 0)
+    cross_jump_fail_reason = "match too short to be profitable";
 }
 
 static void
@@ -2839,6 +2921,10 @@ do_cross_jump (insn, newjpos, newlpos)
   /* Find an existing label at this point
      or make a new one if there is none.  */
   register rtx label = get_label_before (newlpos);
+
+  if (xj_trace_file ())
+    fprintf (xj_trace_file (), "[xjump] insn %d: tail merged into label %d\n",
+	     INSN_UID (insn), INSN_UID (label));
 
   /* Make the same jump insn jump to the new point.  */
   if (GET_CODE (PATTERN (insn)) == RETURN)

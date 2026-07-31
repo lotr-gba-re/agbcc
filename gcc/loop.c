@@ -7093,6 +7093,36 @@ product_cheap_p (a, b)
    such as approx_final_value, biv_total_increment, loop_iterations, and
    final_[bg]iv_value.  */
 
+extern char *dump_base_name;
+
+/* Trace stream, one file per invocation, named like the -da dumps.  */
+static FILE *
+loop_trace_file ()
+{
+  static FILE *f = (FILE *) -1;
+  if (f == (FILE *) -1)
+    {
+      f = 0;
+      if (getenv ("AGBCC_TRACE_LOOP"))
+	{
+	  char *name = (char *) xmalloc (strlen (dump_base_name) + 20);
+	  strcpy (name, dump_base_name);
+	  strcat (name, ".trace-loop");
+	  f = fopen (name, "w");
+	  free (name);
+	}
+    }
+  return f;
+}
+
+/* Print why a count-up loop was not reversed into a count-down one, when
+   AGBCC_TRACE_LOOP is set.  Diagnostic only, no codegen effect.  */
+#define LOOP_FAIL(start, msg) \
+  do { if (loop_trace_file ()) \
+	 fprintf (loop_trace_file (), "[loop] start %d: not reversed: %s\n", \
+		  INSN_UID (start), msg); \
+       return 0; } while (0)
+
 static int
 check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
      rtx loop_end;
@@ -7119,7 +7149,7 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
   jump = PREV_INSN (loop_end);
   comparison = get_condition_for_loop (jump);
   if (comparison == 0)
-    return 0;
+    LOOP_FAIL (loop_start, "loop end is not a conditional register test");
 
   /* Try to compute whether the compare/branch at the loop end is one or
      two instructions.  */
@@ -7129,7 +7159,7 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
   else if (first_compare == prev_nonnote_insn (jump))
     compare_and_branch = 2;
   else
-    return 0;
+    LOOP_FAIL (loop_start, "compare+branch are not the loop's last insns");
 
   /* Check all of the bivs to see if the compare uses one of them.
      Skip biv's set more than once because we can't guarantee that
@@ -7146,7 +7176,7 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
     }
 
   if (! bl)
-    return 0;
+    LOOP_FAIL (loop_start, "no lone biv feeds the end test (biv set more than once, or used between update and test)");
 
   /* Look for the case where the basic induction variable is always
      nonnegative, and equals zero on the last iteration.
@@ -7175,6 +7205,10 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
 				 REG_NOTES (PREV_INSN (loop_end)));
 	  bl->nonneg = 1;
 
+	  if (loop_trace_file ())
+	    fprintf (loop_trace_file (), "[loop] start %d: count-down loop; end marked REG_NONNEG\n",
+		     INSN_UID (loop_start));
+
 	  return 1;
 	}
 
@@ -7199,6 +7233,10 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
 		= gen_rtx_EXPR_LIST (REG_NONNEG, NULL_RTX,
 				     REG_NOTES (PREV_INSN (loop_end)));
 	      bl->nonneg = 1;
+
+	      if (loop_trace_file ())
+		fprintf (loop_trace_file (), "[loop] start %d: count-down loop; end marked REG_NONNEG\n",
+			 INSN_UID (loop_start));
 
 	      return 1;
 	    }
@@ -7297,7 +7335,7 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
 	    }
 	}
       else
-	return 0;
+	LOOP_FAIL (loop_start, "more than one memory store");
 
       /* This code only acts for innermost loops.  Also it simplifies
 	 the memory address check by only reversing loops with
@@ -7364,7 +7402,7 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
 		 a whole compute an invariant result, then we could move
 		 them out of the loop and proceed with loop reversal.  */
 	      if (!invariant_p (comparison_value))
-		return 0;
+		LOOP_FAIL (loop_start, "comparison value not invariant");
 
 	      if (GET_CODE (comparison_value) == CONST_INT)
 		comparison_val = INTVAL (comparison_value);
@@ -7424,7 +7462,7 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
 		  cmp_code = NE;
 		}
 	      else
-		return 0;
+		LOOP_FAIL (loop_start, "biv live past loop end and not count-only");
 
 	      if (GET_CODE (comparison) == LE)
 		add_adjust -= add_val;
@@ -7436,12 +7474,12 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
 		  && GET_CODE (comparison_value) == CONST_INT)
 		{
 		  if (((HOST_WIDE_UINT) comparison_val % add_val) != 0)
-		    return 0;
+		    LOOP_FAIL (loop_start, "comparison value not a multiple of the increment");
 		}
 	      else
 		{
 		  if (! no_use_except_counting || add_val != 1)
-		    return 0;
+		    LOOP_FAIL (loop_start, "nonzero initial value with increment != 1");
 		}
 
 	      final_value = comparison_value;
@@ -7486,7 +7524,7 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
 		      || ! ((*insn_operand_predicate[icode][1])
 			    (comparison_value, mode))
 		      || ! (*insn_operand_predicate[icode][2]) (offset, mode))
-		    return 0;
+		    LOOP_FAIL (loop_start, "no add insn for the new initial value");
 		  start_value
 		    = gen_rtx_PLUS (mode, comparison_value, offset);
 		    {
@@ -7509,7 +7547,7 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
 			    (comparison_value, mode))
 		      || ! ((*insn_operand_predicate[icode][2])
 			    (initial_value, mode)))
-		    return 0;
+		    LOOP_FAIL (loop_start, "no sub insn for the new initial value");
 		  start_value
 		    = gen_rtx_MINUS (mode, comparison_value, initial_value);
 		    {
@@ -7522,7 +7560,7 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
 	      else
 		/* We could handle the other cases too, but it'll be
 		   better to have a testcase first.  */
-		return 0;
+		LOOP_FAIL (loop_start, "initial value shape unhandled");
 
 	      /* We may not have a single insn which can increment a reg, so
 		 create a sequence to hold all the insns from expand_inc.  */
@@ -7607,6 +7645,15 @@ check_dbra_loop (loop_end, insn_count, loop_start, loop_info)
 
 	      return 1;
 	    }
+	  else if (loop_trace_file ())
+	    fprintf (loop_trace_file (),
+		     "[loop] start %d: not reversed: call=%d volatile=%d store_irreversible=%d nonfixed_reads=%d insn_count_excess=%d multi_biv=%d count_only=%d\n",
+		     INSN_UID (loop_start), loop_has_call, loop_has_volatile,
+		     ! reversible_mem_store, num_nonfixed_reads,
+		     bl->giv_count + bl->biv_count + num_mem_sets
+		     + num_movables + compare_and_branch - insn_count,
+		     ! (bl == loop_iv_list && bl->next == 0),
+		     no_use_except_counting);
 	}
     }
 

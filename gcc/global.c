@@ -922,6 +922,29 @@ prune_preferences ()
    If we find one, record it in reg_renumber.
    If not, do nothing.  */
 
+extern char *dump_base_name;
+
+/* Trace stream for AGBCC_TRACE_ALLOC diagnostics (decomp byte-matching):
+   one file per invocation, named like the -da dumps.  */
+static FILE *
+alloc_trace_file ()
+{
+  static FILE *f = (FILE *) -1;
+  if (f == (FILE *) -1)
+    {
+      f = 0;
+      if (getenv ("AGBCC_TRACE_ALLOC"))
+	{
+	  char *name = (char *) xmalloc (strlen (dump_base_name) + 20);
+	  strcpy (name, dump_base_name);
+	  strcat (name, ".trace-galloc");
+	  f = fopen (name, "w");
+	  free (name);
+	}
+    }
+  return f;
+}
+
 static void
 find_reg (allocno, losers, alt_regs_p, accept_call_clobbered, retrying)
      int allocno;
@@ -1187,8 +1210,8 @@ find_reg (allocno, losers, alt_regs_p, accept_call_clobbered, retrying)
 
   /* Did we find a register?  */
 
-  if (best_reg < 0 && getenv ("AGBCC_TRACE_ALLOC"))
-    fprintf (stderr, "[galloc] pseudo %d -> SPILL (allocno %d, calls_crossed %d)\n",
+  if (best_reg < 0 && alloc_trace_file ())
+    fprintf (alloc_trace_file (), "[galloc] pseudo %d -> SPILL (allocno %d, calls_crossed %d)\n",
 	     allocno_reg[allocno], allocno, (int) allocno_calls_crossed[allocno]);
 
   if (best_reg >= 0)
@@ -1197,8 +1220,8 @@ find_reg (allocno, losers, alt_regs_p, accept_call_clobbered, retrying)
       HARD_REG_SET this_reg;
 
       /* Yes.  Record it as the hard register of this pseudo-reg.  */
-      if (getenv ("AGBCC_TRACE_ALLOC"))
-	fprintf (stderr,
+      if (alloc_trace_file ())
+	fprintf (alloc_trace_file (),
 		 "[galloc] pseudo %d -> r%d  (allocno %d, size %d, calls_crossed %d, live_length %d, n_refs %d)\n",
 		 allocno_reg[allocno], best_reg, allocno,
 		 (int) allocno_size[allocno],
