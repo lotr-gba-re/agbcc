@@ -5148,7 +5148,13 @@ allocate_reload_reg (chain, r, last_reload, noerror)
 		{
 		  /* But reject a single reg if we demand a group.  */
 		  if (force_group)
-		    continue;
+		    {
+		      FILE *f = reload_trace_file ();
+		      if (f)
+			fprintf (f, "insn %d: skip r%d (reload %d, pass %d): group reload needs >1 reg\n",
+				 insn ? INSN_UID (insn) : -1, regnum, r, pass);
+		      continue;
+		    }
 		  break;
 		}
 	      /* Otherwise check that as many consecutive regs as we need
@@ -5170,6 +5176,41 @@ allocate_reload_reg (chain, r, last_reload, noerror)
 		  }
 	      if (nr == 1)
 		break;
+	      {
+		FILE *f = reload_trace_file ();
+		if (f)
+		  fprintf (f, "insn %d: skip r%d (reload %d, pass %d): group of %d unavailable%s\n",
+			   insn ? INSN_UID (insn) : -1, regnum, r, pass, nr,
+			   TEST_HARD_REG_BIT (chain->counted_for_nongroups, regnum)
+			   ? " (reserved for nongroups)" : "");
+	      }
+	    }
+	  else
+	    {
+	      FILE *f = reload_trace_file ();
+	      if (f)
+		{
+		  /* Report the first failing test, in the condition's order.
+		     If only the pass-0 sharing filter failed, the reg is
+		     retried on pass 1 anyway; not worth a line.  */
+		  const char *why = "";
+		  if (! (reload_reg_free_p (regnum, reload_opnum[r],
+					    reload_when_needed[r])
+			 || (reload_in[r]
+			     && ! TEST_HARD_REG_BIT (reload_reg_used, regnum)
+			     && reload_reg_free_for_value_p
+				  (regnum, reload_opnum[r], reload_when_needed[r],
+				   reload_in[r], reload_out[r], r, 1))))
+		    why = TEST_HARD_REG_BIT (reload_reg_used, regnum)
+		      ? "busy: RELOAD_OTHER/inherited" : "busy: this insn";
+		  else if (! TEST_HARD_REG_BIT (reg_class_contents[class], regnum))
+		    why = "not in class";
+		  else if (! HARD_REGNO_MODE_OK (regnum, reload_mode[r]))
+		    why = "bad mode";
+		  if (*why)
+		    fprintf (f, "insn %d: skip r%d (reload %d, pass %d): %s\n",
+			     insn ? INSN_UID (insn) : -1, regnum, r, pass, why);
+		}
 	    }
 	}
 
@@ -5181,6 +5222,10 @@ allocate_reload_reg (chain, r, last_reload, noerror)
   /* We should have found a spill register by now.  */
   if (count == n_spills)
     {
+      FILE *f = reload_trace_file ();
+      if (f)
+	fprintf (f, "insn %d: reload %d: no spill reg found\n",
+		 insn ? INSN_UID (insn) : -1, r);
       if (noerror)
 	return 0;
       goto failure;
@@ -5219,8 +5264,8 @@ allocate_reload_reg (chain, r, last_reload, noerror)
 	    {
 	      FILE *f = reload_trace_file ();
 	      if (f)
-		fprintf (f, "insn %d: alloc r%d (reload %d, last_spill %d, n_spills %d)\n",
-			 insn ? INSN_UID (insn) : -1, spill_regs[i], r, last_spill_reg, n_spills);
+		fprintf (f, "insn %d: alloc r%d (reload %d, pass %d, last_spill %d, n_spills %d)\n",
+			 insn ? INSN_UID (insn) : -1, spill_regs[i], r, pass, last_spill_reg, n_spills);
 	    }
 	    last_spill_reg = i;
 

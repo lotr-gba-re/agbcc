@@ -3071,6 +3071,7 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
   rtx overlap = 0; /* need to move insn ? */
   rtx src_note = find_reg_note (insn, REG_DEAD, src), dst_note;
   int length, s_length, true_loop_depth;
+  const char *fail_why = 0;
 
   if (! src_note)
     {
@@ -3089,7 +3090,13 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
 	  && GET_CODE (XEXP (SET_SRC (set), 1)) == CONST_INT)
 	insn_const = INTVAL (XEXP (SET_SRC (set), 1));
       else if (! stable_but_for_p (SET_SRC (set), src, dst))
-	return 0;
+	{
+	  if (regmove_dump_file)
+	    fprintf (regmove_dump_file,
+		     "Could not fix operand %d of insn %d matching operand %d: set body not stable but for src/dst.\n",
+		     operand_number, INSN_UID (insn), match_number);
+	  return 0;
+	}
       else
 	/* We might find a src_note while scanning.  */
 	code = NOTE;
@@ -3105,7 +3112,13 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
      so that if we have to reload this register, we can reload the
      constant, rather than extending the lifespan of the register.  */
   if (reg_is_remote_constant_p (src, insn, get_insns ()))
-    return 0;
+    {
+      if (regmove_dump_file)
+	fprintf (regmove_dump_file,
+		 "Could not fix operand %d of insn %d matching operand %d: src is a remote constant equiv.\n",
+		 operand_number, INSN_UID (insn), match_number);
+      return 0;
+    }
 
   /* Scan forward to find the next instruction that
      uses the output operand.  If the operand dies here,
@@ -3118,7 +3131,10 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
 	  || (GET_CODE (p) == NOTE
 	      && (NOTE_LINE_NUMBER (p) == NOTE_INSN_LOOP_BEG
 		  || NOTE_LINE_NUMBER (p) == NOTE_INSN_LOOP_END)))
-	break;
+	{
+	  fail_why = "scan hit label/jump/loop boundary";
+	  break;
+	}
 
       /* ??? We can't scan past the end of a basic block without updating
 	 the register lifetime info (REG_DEAD/basic_block_live_at_start).
@@ -3126,7 +3142,10 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
 	 inside an EH region.  There is no easy way to tell, so we just
 	 always break when we see a CALL_INSN if flag_exceptions is nonzero.  */
       if (flag_exceptions && GET_CODE (p) == CALL_INSN)
-	break;
+	{
+	  fail_why = "scan hit call (exceptions)";
+	  break;
+	}
 
       if (GET_RTX_CLASS (GET_CODE (p)) != 'i')
 	continue;
@@ -3138,7 +3157,10 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
       if (reg_set_p (src, p) || reg_set_p (dst, p)
 	  || (GET_CODE (PATTERN (p)) == USE
 	      && reg_overlap_mentioned_p (src, XEXP (PATTERN (p), 0))))
-	break;
+	{
+	  fail_why = "src or dst clobbered before dst died";
+	  break;
+	}
 
       /* See if all of DST dies in P.  This test is
 	 slightly more conservative than it needs to be.  */
@@ -3153,7 +3175,10 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
 	      /* If an optimization is done, the value of SRC while P
 		 is executed will be changed.  Check that this is OK.  */
 	      if (reg_overlap_mentioned_p (src, PATTERN (p)))
-		break;
+		{
+		  fail_why = "src overlaps the insn where dst dies";
+		  break;
+		}
 	      for (q = p; q; q = NEXT_INSN (q))
 		{
 		  if (GET_CODE (q) == CODE_LABEL || GET_CODE (q) == JUMP_INSN
@@ -3222,7 +3247,10 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
 		      code = MINUS;
 		    }
 		  else
-		    break;
+		    {
+		      fail_why = "no usable post-adjustment insn found";
+		      break;
+		    }
 		}
 	      else
 		{
@@ -3232,7 +3260,10 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
 		      && (newconst < 0
 			  || (newconst
 			      >= GET_MODE_BITSIZE (GET_MODE (SET_SRC (set2))))))
-		    break;
+		    {
+		      fail_why = "adjusted shift count out of range";
+		      break;
+		    }
 		  if (code == PLUS)
 		    {
 		      post_inc = q;
@@ -3253,7 +3284,10 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
 	}
 
       if (reg_overlap_mentioned_p (dst, PATTERN (p)))
-	break;
+	{
+	  fail_why = "dst referenced in an insn where it does not die";
+	  break;
+	}
       if (! src_note && reg_overlap_mentioned_p (src, PATTERN (p)))
 	{
 	  /* INSN was already checked to be movable when
@@ -3267,7 +3301,10 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
       if (GET_CODE (p) == CALL_INSN)
 	{
 	  if (REG_N_CALLS_CROSSED (REGNO (src)) == 0)
-	    break;
+	    {
+	      fail_why = "src not live across a call";
+	      break;
+	    }
 
 	  num_calls++;
 
@@ -3278,7 +3315,14 @@ fixup_match_1 (insn, set, src, src_subreg, dst, backward, operand_number,
     }
 
   if (! success)
-    return 0;
+    {
+      if (regmove_dump_file)
+	fprintf (regmove_dump_file,
+		 "Could not fix operand %d of insn %d matching operand %d: %s.\n",
+		 operand_number, INSN_UID (insn), match_number,
+		 fail_why ? fail_why : "dst never died in scan range");
+      return 0;
+    }
 
   true_loop_depth = backward ? 2 - loop_depth : loop_depth;
 

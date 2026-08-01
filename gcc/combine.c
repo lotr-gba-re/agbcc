@@ -1307,6 +1307,50 @@ combinable_i3pat (i3, loc, i2dest, i1dest, i1_not_in_src, pi3dest_killed)
   return 1;
 }
 
+/* Trace stream for AGBCC_TRACE_COMBINE diagnostics (decomp byte-matching):
+   one file per invocation, named like the -da dumps.  */
+static FILE *
+combine_trace_file ()
+{
+  extern char *dump_base_name;
+  static FILE *f = (FILE *) -1;
+  if (f == (FILE *) -1)
+    {
+      f = 0;
+      if (getenv ("AGBCC_TRACE_COMBINE"))
+	{
+	  char *name = (char *) xmalloc (strlen (dump_base_name) + 20);
+	  strcpy (name, dump_base_name);
+	  strcat (name, ".trace-combine");
+	  f = fopen (name, "w");
+	  free (name);
+	}
+    }
+  return f;
+}
+
+/* Log a try_combine verdict for insns I3 <- I2 (+ I1).  PAT, if nonzero,
+   is the pattern that was accepted or rejected.  */
+static void
+combine_trace (i3, i2, i1, verdict, pat)
+     rtx i3, i2, i1;
+     const char *verdict;
+     rtx pat;
+{
+  FILE *f = combine_trace_file ();
+  if (f)
+    {
+      if (i1)
+	fprintf (f, "i3 %d <- i2 %d + i1 %d: %s\n",
+		 INSN_UID (i3), INSN_UID (i2), INSN_UID (i1), verdict);
+      else
+	fprintf (f, "i3 %d <- i2 %d: %s\n",
+		 INSN_UID (i3), INSN_UID (i2), verdict);
+      if (pat)
+	print_rtl_single (f, pat);
+    }
+}
+
 /* Try to combine the insns I1 and I2 into I3.
    Here I1 and I2 appear earlier than I3.
    I1 can be zero; then we combine just I2 into I3.
@@ -1522,6 +1566,7 @@ try_combine (i3, i2, i1)
   if (! can_combine_p (i2, i3, i1, NULL_RTX, &i2dest, &i2src)
       || (i1 && ! can_combine_p (i1, i3, NULL_RTX, i2, &i1dest, &i1src)))
     {
+      combine_trace (i3, i2, i1, "rejected: can_combine_p", 0);
       undo_all ();
       return 0;
     }
@@ -1541,6 +1586,7 @@ try_combine (i3, i2, i1)
 			  i1 && i2dest_in_i1src && i1_feeds_i3,
 			  &i3dest_killed))
     {
+      combine_trace (i3, i2, i1, "rejected: combinable_i3pat", 0);
       undo_all ();
       return 0;
     }
@@ -1576,6 +1622,7 @@ try_combine (i3, i2, i1)
 	      || (i1 != 0
 		  && reg_overlap_mentioned_p (XEXP (link, 0), PATTERN (i1)))))
 	{
+	  combine_trace (i3, i2, i1, "rejected: REG_INC note overlaps i1/i2", 0);
 	  undo_all ();
 	  return 0;
 	}
@@ -1852,6 +1899,7 @@ try_combine (i3, i2, i1)
       if (! combinable_i3pat (NULL_RTX, &newpat, i1dest, NULL_RTX,
 			      0, NULL))
 	{
+	  combine_trace (i3, i2, i1, "rejected: combinable_i3pat recheck after i1 subst", 0);
 	  undo_all ();
 	  return 0;
 	}
@@ -1879,6 +1927,7 @@ try_combine (i3, i2, i1)
       || (GET_CODE (newpat) == SET && GET_CODE (SET_SRC (newpat)) == MULT
 	  && ! have_mult))
     {
+      combine_trace (i3, i2, i1, "rejected: new pattern is CLOBBER or new MULT", 0);
       undo_all ();
       return 0;
     }
@@ -2288,6 +2337,7 @@ try_combine (i3, i2, i1)
        /* Is the result a reasonable ASM_OPERANDS?  */
        && (! check_asm_operands (newpat) || added_sets_1 || added_sets_2)))
     {
+      combine_trace (i3, i2, i1, "rejected: not recognized", newpat);
       undo_all ();
       return 0;
     }
@@ -2306,6 +2356,7 @@ try_combine (i3, i2, i1)
 
       if (other_code_number < 0 && ! check_asm_operands (other_pat))
 	{
+	  combine_trace (i3, i2, i1, "rejected: other insn not recognized", other_pat);
 	  undo_all ();
 	  return 0;
 	}
@@ -2629,6 +2680,7 @@ try_combine (i3, i2, i1)
       emit_barrier_after (i3);
   }
 
+  combine_trace (i3, i2, i1, "merged", newpat);
   combine_successes++;
 
   /* Clear this here, so that subsequent get_last_value calls are not
