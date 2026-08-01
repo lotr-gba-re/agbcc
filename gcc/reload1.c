@@ -188,6 +188,28 @@ static HARD_REG_SET bad_spill_regs_global;
    is calculated during finish_spills.  */
 static short spill_regs[FIRST_PSEUDO_REGISTER];
 
+/* Trace stream for AGBCC_TRACE_RELOAD diagnostics (decomp byte-matching):
+   one file per invocation, named like the -da dumps.  */
+static FILE *
+reload_trace_file ()
+{
+  extern char *dump_base_name;
+  static FILE *f = (FILE *) -1;
+  if (f == (FILE *) -1)
+    {
+      f = 0;
+      if (getenv ("AGBCC_TRACE_RELOAD"))
+	{
+	  char *name = (char *) xmalloc (strlen (dump_base_name) + 20);
+	  strcpy (name, dump_base_name);
+	  strcat (name, ".trace-reload");
+	  f = fopen (name, "w");
+	  free (name);
+	}
+    }
+  return f;
+}
+
 /* This vector of reg sets indicates, for each pseudo, which hard registers
    may not be used for retrying global allocation because the register was
    formerly spilled from one of them.  If we allowed reallocating a pseudo to
@@ -5194,6 +5216,12 @@ allocate_reload_reg (chain, r, last_reload, noerror)
 	       && ! HARD_REGNO_MODE_OK (regno, GET_MODE (reload_out[r]))))
 	  {
 	    /* The reg is OK.  */
+	    {
+	      FILE *f = reload_trace_file ();
+	      if (f)
+		fprintf (f, "insn %d: alloc r%d (reload %d, last_spill %d, n_spills %d)\n",
+			 insn ? INSN_UID (insn) : -1, spill_regs[i], r, last_spill_reg, n_spills);
+	    }
 	    last_spill_reg = i;
 
 	    /* Mark as in use for this insn the reload regs we use
